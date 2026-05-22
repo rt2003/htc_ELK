@@ -1,0 +1,104 @@
+# F5 AWAF Logstash Pipeline
+
+input {
+ # F5 Syslog 通常使用 TCP，請確認 F5 上的設定。
+ # 由於您設置了 syslog profile，使用 syslog 插件是正確的。
+ syslog {
+   port => 5334
+   type => "f5_awaf"
+   # 添加 type 字段，方便在 filter 中區分日誌來源
+ }
+}
+
+filter {
+ if [type] == "f5_awaf" {
+  # Grok 模式用於從原始日誌中提取所有鍵值對
+  grok {
+    match => {
+      "message" => [
+        "attack_type=\"%{DATA:attack_type}\"",
+        ",blocking_exception_reason=\"%{DATA:blocking_exception_reason}\"",
+        ",date_time=\"%{DATA:date_time}\"",
+        ",dest_port=\"%{DATA:dest_port}\"",
+        ",ip_client=\"%{DATA:ip_client}\"",
+        ",is_truncated=\"%{DATA:is_truncated}\"",
+        ",method=\"%{DATA:method}\"",
+        ",policy_name=\"%{DATA:policy_name}\"",
+        ",protocol=\"%{DATA:protocol}\"",
+        ",request_status=\"%{DATA:request_status}\"",
+        ",response_code=\"%{DATA:response_code}\"",
+        ",severity=\"%{DATA:severity}\"",
+        ",sig_cves=\"%{DATA:sig_cves}\"",
+        ",sig_ids=\"%{DATA:sig_ids}\"",
+        ",sig_names=\"%{DATA:sig_names}\"",
+        ",sig_set_names=\"%{DATA:sig_set_names}\"",
+        ",src_port=\"%{DATA:src_port}\"",
+        ",sub_violations=\"%{DATA:sub_violations}\"",
+        ",support_id=\"%{DATA:support_id}\"",
+        "unit_hostname=\"%{DATA:unit_hostname}\"",
+        ",uri=\"%{DATA:uri}\"",
+        ",violation_rating=\"%{DATA:violation_rating}\"",
+        ",vs_name=\"%{DATA:vs_name}\"",
+        ",x_forwarded_for_header_value=\"%{DATA:x_forwarded_for_header_value}\"",
+        ",outcome=\"%{DATA:outcome}\"",
+        ",outcome_reason=\"%{DATA:outcome_reason}\"",
+        ",violations=\"%{DATA:violations}\"",
+        ",violation_details=\"%{DATA:violation_details}\"",
+        ",request=\"%{DATA:request}\""
+      ]
+    }
+    # 設置 break_on_match => false 確保 Grok 會盡量匹配所有模式
+    break_on_match => false 
+  }
+  
+  # 日期過濾器: 將 F5 的 date_time 欄位轉換為 Elasticsearch 要求的 @timestamp
+  #date {
+  #  match => [ "date_time", "MM/dd/yyyy HH:mm:ss" ]
+  #  target => "@timestamp"
+  #}
+
+  # Mutate - Split: 將逗號分隔的值轉換為陣列
+  mutate {
+    split => { "attack_type" => "," }
+    split => { "sig_ids" => "," }
+    split => { "sig_names" => "," }
+    split => { "sig_cves" => "," }
+    split => { "staged_sig_ids" => "," }
+    split => { "staged_sig_names" => "," }
+    split => { "staged_sig_cves" => "," }
+    split => { "sig_set_names" => "," }
+    split => { "threat_campaign_names" => "," }
+    split => { "staged_threat_campaign_names" => "," }
+    split => { "violations" => "," }
+    split => { "sub_violations" => "," }
+  }
+
+  # Mutate - Conditional: 判斷並設置正確的 source_host 欄位 (真實用戶 IP)
+  if [x_forwarded_for_header_value] != "N/A" {
+    mutate { add_field => { "source_host" => "%{x_forwarded_for_header_value}"}}
+  } else {
+    mutate { add_field => { "source_host" => "%{ip_client}"}}
+  }
+  
+  # GeoIP 查詢
+  geoip {
+    source => "source_host"
+  }
+ }
+}
+
+output {
+  if [type] == "f5_awaf" {
+    # 請修改為您實際的 Elasticsearch 主機地址和端口
+    elasticsearch {
+      hosts => ['localhost:9200'] 
+      # 如果 Logstash 和 ES 在同一台機器上
+      index => "big_ip-waf-logs-%{+YYYY.MM.dd}" # 每天建立一個新的索引
+      # 如果您的 ES 啟用安全認證，請加入 user/password
+      # user => "elastic_user"
+      # password => "your_password"
+    }
+    #測試時可以開啟以下輸出，查看解析結果
+    stdout { codec => rubydebug } 
+  }
+}
